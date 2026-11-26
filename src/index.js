@@ -23,7 +23,7 @@ function parseArgs(argv) {
     rest.shift();
     args.file = rest.shift();
     args.url = rest.shift() || 'https://mp.weixin.qq.com/s';
-  } else if (cmd === 'reprocess' || cmd === 'list' || cmd === 'start') {
+  } else if (cmd === 'list' || cmd === 'start') {
     args.command = cmd;
     rest.shift();
   }
@@ -90,10 +90,6 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.command === 'list') {
     listArticles();
-    return;
-  }
-  if (args.command === 'reprocess') {
-    await pipeline.reprocessAll();
     return;
   }
   if (args.command === 'import') {

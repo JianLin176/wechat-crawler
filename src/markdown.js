@@ -59,7 +59,7 @@ function toMarkdown(meta, contentHtml) {
   try {
     body = td.turndown(contentHtml || '');
   } catch (err) {
-    body = `（正文转换失败: ${err.message}，请查看 raw.html）`;
+    body = `（正文转换失败: ${err.message}）`;
   }
   body = body.replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 

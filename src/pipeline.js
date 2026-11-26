@@ -263,12 +263,12 @@ async function saveArticle(built, rawHtml, pageUrl, options = {}) {
 
   // 去重：已抓过且没有「内容变多 / 解锁成功 / 视频没下全」就不覆盖。
   // 付费文章常先落到短预览，之后在微信里打开拿到全文，靠 contentChars 比较自动升级覆盖；
-  // 视频直链带签名会过期，重新打开文章时若本地视频不全，就重抓一次刷新 raw.html 里的签名。
+  // 视频直链带签名会过期，重新打开文章时若本地视频不全，就重抓一次补齐视频。
   const prevChars = prev ? Number(prev.contentChars || 0) : 0;
   const missingVideos =
     Boolean(prev && prev.dir) && videos.length > 0 && countLocalVideos(prev.dir) < videos.length;
   const shouldOverwrite =
-    !prev || options.reprocess || missingVideos ||
+    !prev || missingVideos ||
     meta.contentChars > prevChars ||
     (prev.maybeLocked && !meta.maybeLocked);
   if (!shouldOverwrite) {
@@ -293,7 +293,6 @@ async function saveArticle(built, rawHtml, pageUrl, options = {}) {
   const capturedAt = options.capturedAt || new Date().toISOString();
   const metaJson = { ...meta, pageUrl: cleanPageUrl(pageUrl), capturedAt };
 
-  fs.writeFileSync(path.join(dir, 'raw.html'), rawHtml, 'utf8');
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(metaJson, null, 2), 'utf8');
   fs.writeFileSync(path.join(dir, 'article.md'), markdown, 'utf8');
   fs.writeFileSync(path.join(dir, 'article-a.html'), markdownToHtml(meta.title, markdown), 'utf8');
@@ -349,11 +348,11 @@ function downloadImagesInBackground(title, images, imgDir) {
     }
   });
   return Promise.all(workers).then(() => {
-    log(`《${title}》图片下载完成: 成功 ${ok}, 失败 ${fail}${fail ? '（可稍后运行 npm run reprocess 重试）' : ''}`);
+    log(`《${title}》图片下载完成: 成功 ${ok}, 失败 ${fail}`);
   });
 }
 
-// 后台任务登记：代理抓取时不阻塞微信页面；命令模式(import / reprocess)退出前统一等待
+// 后台任务登记：代理抓取时不阻塞微信页面；命令模式(import)退出前统一等待
 const pendingTasks = new Set();
 function track(promise) {
   const task = Promise.resolve(promise).catch((err) => log.error(`后台任务失败: ${err && err.stack}`));
@@ -414,39 +413,9 @@ async function downloadVideosInBackground(title, videos, dir, mdPath, referer) {
 
   log(
     `《${title}》视频下载完成: 成功 ${ok}, 失败 ${failures.length}${
-      failures.length ? '（失败的在 article.md 里已回填为线上播放链接，可运行 npm run reprocess 重试）' : ''
+      failures.length ? '（失败的在 article.md 里已回填为线上播放链接，重新打开文章即可重试）' : ''
     }`
   );
-}
-
-// 用已保存的 raw.html 重新生成 Markdown（调整解析逻辑后无需重新抓取）
-async function reprocessAll() {
-  const dirs = store.listArticleDirs();
-  if (!dirs.length) {
-    log('data/articles 下还没有文章，先抓取一篇吧。');
-    return;
-  }
-  for (const dir of dirs) {
-    const rawFile = path.join(dir, 'raw.html');
-    if (!fs.existsSync(rawFile)) continue;
-    let pageUrl = 'https://mp.weixin.qq.com/s';
-    let capturedAt;
-    try {
-      const old = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
-      pageUrl = old.pageUrl || pageUrl;
-      capturedAt = old.capturedAt;
-    } catch (_) {
-      /* 忽略 */
-    }
-    const html = fs.readFileSync(rawFile, 'utf8');
-    if (!html.includes('js_content')) continue;
-    const built = buildArticle(html, pageUrl);
-    if (!built.contentHtml) continue;
-    await saveArticle(built, html, pageUrl, { dir, reprocess: true, capturedAt });
-    log(`已重新生成: ${path.join(path.basename(dir), 'article.md')}`);
-  }
-  await awaitPending();
-  log('reprocess 完成');
 }
 
 // 离线导入：把外部抓包工具（如 whistle）保存的响应 HTML 直接转成 Markdown
@@ -465,4 +434,4 @@ async function importHtml(filePath, pageUrl) {
   return built;
 }
 
-module.exports = { processArticleResponse, buildArticle, reprocessAll, decodeBody, importHtml };
+module.exports = { processArticleResponse, buildArticle, decodeBody, importHtml };

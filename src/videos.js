@@ -164,6 +164,8 @@ function fetchToFile(url, tmpPath, referer, redirects) {
 
 // 先写 .part 再改名，进度中断不会留下半截文件冒充成功
 async function downloadVideo(url, filePath, referer) {
+  // mpvideo.qpic.cn 的 80 端口节点不稳定（302/RST），443 稳定，强制升级 https
+  url = String(url || '').replace(/^http:\/\/(mpvideo\.qpic\.cn)\//, 'https://$1/');
   const tmp = `${filePath}.part`;
   let lastErr;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
