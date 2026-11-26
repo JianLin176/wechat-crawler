@@ -1,9 +1,10 @@
-const fs = require('fs');
-const path = require('path');
+'use strict';
+
 const { marked } = require('marked');
 const hljs = require('highlight.js');
+const cheerio = require('cheerio');
+const { videoTag } = require('./markdown');
 
-const ROOT = __dirname;
 const VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.m4v', '.ogg', '.ogv'];
 
 // 对相对路径做 URL 编码（处理中文/空格），保留 / 不编码
@@ -16,18 +17,20 @@ const renderer = {
   image(token) {
     const src = encodeSrc(token.href || '');
     const alt = token.text || '';
-    const ext = path.extname(src).toLowerCase();
+    const ext = (src.match(/\.\w+$/) || [''])[0].toLowerCase();
     if (VIDEO_EXTS.includes(ext)) {
       return '<p><video controls preload="metadata" style="max-width:100%" src="' + src + '"></video></p>';
     }
     return '<img src="' + src + '" alt="' + alt + '" style="max-width:100%">';
   },
   code(token) {
-    const lang = (token.lang || '').match(/\S*/)[0];
+    const lang = ((token.lang || '').match(/\S*/) || [''])[0];
     let codeHtml;
-    if (lang && hljs.getLanguage(lang)) {
-      codeHtml = hljs.highlight(token.text, { language: lang }).value;
-    } else {
+    try {
+      codeHtml = lang && hljs.getLanguage(lang)
+        ? hljs.highlight(token.text, { language: lang }).value
+        : hljs.highlightAuto(token.text).value;
+    } catch (_) {
       codeHtml = hljs.highlightAuto(token.text).value;
     }
     return '<pre><code class="hljs language-' + lang + '">' + codeHtml + '</code></pre>';
@@ -35,19 +38,6 @@ const renderer = {
 };
 
 marked.use({ renderer, gfm: true, breaks: false });
-
-function walk(dir, files) {
-  for (const name of fs.readdirSync(dir)) {
-    if (name === 'node_modules' || name.startsWith('.')) continue;
-    const full = path.join(dir, name);
-    const stat = fs.statSync(full);
-    if (stat.isDirectory()) {
-      walk(full, files);
-    } else if (name.toLowerCase().endsWith('.md')) {
-      files.push(full);
-    }
-  }
-}
 
 const CSS = `
 body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -73,21 +63,40 @@ function wrap(title, body) {
     + body + '\n</body>\n</html>\n';
 }
 
-const files = [];
-walk(ROOT, files);
-
-let ok = 0, fail = 0;
-for (const file of files) {
-  try {
-    const md = fs.readFileSync(file, 'utf-8');
-    const html = wrap(path.basename(file, '.md'), marked.parse(md));
-    const out = file.slice(0, -3) + '.html';
-    fs.writeFileSync(out, html, 'utf-8');
-    ok++;
-    console.log('✔ ' + path.relative(ROOT, out));
-  } catch (e) {
-    fail++;
-    console.error('✘ ' + path.relative(ROOT, file) + ' -> ' + e.message);
-  }
+// 方案 A：把 Markdown 渲染成 HTML（内容与 article.md 完全一致）
+function markdownToHtml(title, markdown) {
+  // 去掉 YAML front matter，避免被 marked 当成 setext 标题
+  const body = String(markdown || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  return wrap(title, marked.parse(body));
 }
-console.log('\n完成：成功 ' + ok + ' 个，失败 ' + fail + ' 个');
+
+// 方案 B：保留抓取到的微信正文 HTML，包一层样式输出（保真原排版）
+function contentToHtml(title, contentHtml) {
+  const $ = cheerio.load('<div id="article-body">' + (contentHtml || '') + '</div>');
+  // 已下载到本地的视频：iframe 占位替换成 HTML5 video 标签（与 Markdown 里的 videoTag 一致，便于下载失败时回填）
+  $('[data-local-src]').each((_, el) => {
+    const node = $(el);
+    node.replaceWith(videoTag(node.attr('data-local-src')));
+  });
+  // 只取容器内部 HTML，避免 cheerio 把片段包成完整文档
+  const body = $('#article-body').html() || '';
+  return wrap(title, body);
+}
+
+// 视频下载失败回填：把 html 里的本地 video 标签替换成线上链接（A/B 通用）
+function replaceVideoWithLink(html, localSrc, link) {
+  const out = String(html || '');
+  if (!out) return out;
+  const anchor = `<a href="${link}">[视频(线上播放)]</a>`;
+  // 先精确匹配 videoTag，再退化为正则（cheerio 序列化会把布尔属性写成 controls="" 之类）
+  if (out.includes(videoTag(localSrc))) {
+    return out.split(videoTag(localSrc)).join(anchor);
+  }
+  const escaped = localSrc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return out.replace(
+    new RegExp(`<video[^>]*src="${escaped}"[^>]*>\\s*</video>`, 'g'),
+    anchor
+  );
+}
+
+module.exports = { markdownToHtml, contentToHtml, replaceVideoWithLink };

@@ -9,6 +9,7 @@ const iconv = require('iconv-lite');
 const log = require('./log');
 const store = require('./store');
 const { toMarkdown, videoTag } = require('./markdown');
+const { markdownToHtml, contentToHtml, replaceVideoWithLink } = require('./html');
 const { downloadImage } = require('./images');
 const { videoOptions, parseVideos, pickFormat, downloadVideo, formatBytes } = require('./videos');
 
@@ -256,7 +257,7 @@ function countLocalVideos(dirName) {
 }
 
 async function saveArticle(built, rawHtml, pageUrl, options = {}) {
-  const { meta, markdown, images, videos = [] } = built;
+  const { meta, markdown, contentHtml, images, videos = [] } = built;
   const index = store.loadIndex();
   const prev = index.articles[meta.id];
 
@@ -295,6 +296,8 @@ async function saveArticle(built, rawHtml, pageUrl, options = {}) {
   fs.writeFileSync(path.join(dir, 'raw.html'), rawHtml, 'utf8');
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(metaJson, null, 2), 'utf8');
   fs.writeFileSync(path.join(dir, 'article.md'), markdown, 'utf8');
+  fs.writeFileSync(path.join(dir, 'article-a.html'), markdownToHtml(meta.title, markdown), 'utf8');
+  fs.writeFileSync(path.join(dir, 'article-b.html'), contentToHtml(meta.title, contentHtml), 'utf8');
 
   index.articles[meta.id] = {
     id: meta.id,
@@ -387,13 +390,23 @@ async function downloadVideosInBackground(title, videos, dir, mdPath, referer) {
   }
 
   if (failures.length) {
+    const dir = path.dirname(mdPath);
+    const htmlAPath = path.join(dir, 'article-a.html');
+    const htmlBPath = path.join(dir, 'article-b.html');
     try {
       let md = fs.readFileSync(mdPath, 'utf8');
+      let htmlA = fs.existsSync(htmlAPath) ? fs.readFileSync(htmlAPath, 'utf8') : '';
+      let htmlB = fs.existsSync(htmlBPath) ? fs.readFileSync(htmlBPath, 'utf8') : '';
       for (const v of failures) {
         const link = v.fallback || v.url;
-        md = md.split(videoTag(`videos/${v.file}`)).join(`> [视频](${link})`);
+        const text = `> [视频](${link})`;
+        md = md.split(videoTag(`videos/${v.file}`)).join(text);
+        htmlA = replaceVideoWithLink(htmlA, `videos/${v.file}`, link);
+        htmlB = replaceVideoWithLink(htmlB, `videos/${v.file}`, link);
       }
       fs.writeFileSync(mdPath, md, 'utf8');
+      if (htmlA) fs.writeFileSync(htmlAPath, htmlA, 'utf8');
+      if (htmlB) fs.writeFileSync(htmlBPath, htmlB, 'utf8');
     } catch (err) {
       log.warn(`回填视频链接失败: ${err.message}`);
     }
