@@ -8,8 +8,7 @@ const iconv = require('iconv-lite');
 
 const log = require('./log');
 const store = require('./store');
-const { toMarkdown, videoTag } = require('./markdown');
-const { markdownToHtml, contentToHtml, replaceVideoWithLink } = require('./html');
+const { contentToHtml, replaceVideoWithLink } = require('./html');
 const { downloadImage } = require('./images');
 const { videoOptions, parseVideos, pickFormat, downloadVideo, formatBytes } = require('./videos');
 
@@ -136,12 +135,12 @@ function extractMeta($, html, pageUrl) {
   };
 }
 
-// 解析 HTML：提取元信息 + 重写图片为本地相对路径 + 生成 Markdown
+// 解析 HTML：提取元信息 + 重写图片为本地相对路径
 function buildArticle(html, pageUrl) {
   const $ = cheerio.load(html);
   const meta = extractMeta($, html, pageUrl);
   const contentEl = $('#js_content');
-  if (!contentEl.length) return { meta, contentHtml: '', markdown: '', images: [], videos: [] };
+  if (!contentEl.length) return { meta, contentHtml: '', images: [], videos: [] };
 
   // “阅读原文”链接
   const sourceHref = String($('a#js_view_source').attr('href') || '').trim();
@@ -223,9 +222,8 @@ function buildArticle(html, pageUrl) {
   }
 
   const contentHtml = contentEl.html() || '';
-  const markdown = toMarkdown(meta, contentHtml);
   const images = [...urlToFile.entries()].map(([url, file]) => ({ url, file }));
-  return { meta, contentHtml, markdown, images, videos };
+  return { meta, contentHtml, images, videos };
 }
 
 // 代理回调入口：筛选文章页并落盘
@@ -257,7 +255,7 @@ function countLocalVideos(dirName) {
 }
 
 async function saveArticle(built, rawHtml, pageUrl, options = {}) {
-  const { meta, markdown, contentHtml, images, videos = [] } = built;
+  const { meta, contentHtml, images, videos = [] } = built;
   const index = store.loadIndex();
   const prev = index.articles[meta.id];
 
@@ -294,8 +292,6 @@ async function saveArticle(built, rawHtml, pageUrl, options = {}) {
   const metaJson = { ...meta, pageUrl: cleanPageUrl(pageUrl), capturedAt };
 
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(metaJson, null, 2), 'utf8');
-  fs.writeFileSync(path.join(dir, 'article.md'), markdown, 'utf8');
-  fs.writeFileSync(path.join(dir, 'article-a.html'), markdownToHtml(meta.title, markdown), 'utf8');
   fs.writeFileSync(path.join(dir, 'article-b.html'), contentToHtml(meta.title, contentHtml), 'utf8');
 
   index.articles[meta.id] = {
@@ -315,14 +311,14 @@ async function saveArticle(built, rawHtml, pageUrl, options = {}) {
   log(
     `抓取成功《${meta.title}》 ${meta.account || ''} | ${meta.publishTime || '日期未知'} | 正文 ${meta.contentChars} 字 | 图片 ${meta.imageCount} 张${videos.length ? ` | 视频 ${videos.length} 个` : ''}`
   );
-  const rel = path.relative(process.cwd(), path.join(dir, 'article.md'));
+  const rel = path.relative(process.cwd(), path.join(dir, 'article-b.html'));
   log(`已保存 → ${rel}`);
   if (meta.maybeLocked) {
     log.warn('该页疑似只有付费墙预览(正文过短)。付费文章必须在微信客户端中打开才能拿到全文。');
   }
   if (images.length) track(downloadImagesInBackground(meta.title, images, path.join(dir, 'images')));
   if (videos.length) {
-    track(downloadVideosInBackground(meta.title, videos, dir, path.join(dir, 'article.md'), pageUrl));
+    track(downloadVideosInBackground(meta.title, videos, dir, pageUrl));
   }
 }
 
@@ -367,8 +363,8 @@ async function awaitPending() {
   }
 }
 
-// 视频批量下载：串行，避免把 CDN 打爆；单个失败就把 md 里的 video 标签回填成线上链接
-async function downloadVideosInBackground(title, videos, dir, mdPath, referer) {
+// 视频批量下载：串行，避免把 CDN 打爆；单个失败就把 article-b.html 里的 video 标签回填成线上链接
+async function downloadVideosInBackground(title, videos, dir, referer) {
   const videoDir = path.join(dir, 'videos');
   const failures = [];
   let ok = 0;
@@ -389,22 +385,13 @@ async function downloadVideosInBackground(title, videos, dir, mdPath, referer) {
   }
 
   if (failures.length) {
-    const dir = path.dirname(mdPath);
-    const htmlAPath = path.join(dir, 'article-a.html');
     const htmlBPath = path.join(dir, 'article-b.html');
     try {
-      let md = fs.readFileSync(mdPath, 'utf8');
-      let htmlA = fs.existsSync(htmlAPath) ? fs.readFileSync(htmlAPath, 'utf8') : '';
       let htmlB = fs.existsSync(htmlBPath) ? fs.readFileSync(htmlBPath, 'utf8') : '';
       for (const v of failures) {
         const link = v.fallback || v.url;
-        const text = `> [视频](${link})`;
-        md = md.split(videoTag(`videos/${v.file}`)).join(text);
-        htmlA = replaceVideoWithLink(htmlA, `videos/${v.file}`, link);
         htmlB = replaceVideoWithLink(htmlB, `videos/${v.file}`, link);
       }
-      fs.writeFileSync(mdPath, md, 'utf8');
-      if (htmlA) fs.writeFileSync(htmlAPath, htmlA, 'utf8');
       if (htmlB) fs.writeFileSync(htmlBPath, htmlB, 'utf8');
     } catch (err) {
       log.warn(`回填视频链接失败: ${err.message}`);
@@ -413,7 +400,7 @@ async function downloadVideosInBackground(title, videos, dir, mdPath, referer) {
 
   log(
     `《${title}》视频下载完成: 成功 ${ok}, 失败 ${failures.length}${
-      failures.length ? '（失败的在 article.md 里已回填为线上播放链接，重新打开文章即可重试）' : ''
+      failures.length ? '（失败的在 article-b.html 里已回填为线上播放链接，重新打开文章即可重试）' : ''
     }`
   );
 }
